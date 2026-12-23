@@ -77,10 +77,11 @@ export default function Page() {
   }, [searchQuery, searchPools]);
 
   const selectPool = useCallback((pool: MeteoraPool) => {
+    log("info", `Selected pool ${pool.name} (${shortAddr(pool.address)})`);
     setSelectedPool(pool);
     setAmountX("");
     setAmountY("");
-  }, []);
+  }, [log]);
 
   const approxUsd = useCallback(() => {
     if (!selectedPool || !amountX || !amountY) return 0;

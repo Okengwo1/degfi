@@ -530,15 +530,19 @@ textarea:focus {
   color: var(--text);
   border-radius: 10px;
   padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .pool-item:hover {
   border-color: #2b3e58;
+  background: #0d1624;
 }
 
 .pool-item.active {
-  border-color: rgba(37, 217, 138, 0.45);
-  background: rgba(37, 217, 138, 0.05);
+  border-color: rgba(37, 217, 138, 0.55);
+  background: rgba(37, 217, 138, 0.08);
+  box-shadow: 0 0 0 1px rgba(37, 217, 138, 0.2);
 }
 
 .pool-item .sym {
