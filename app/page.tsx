@@ -86,9 +86,7 @@ export default function Page() {
 
   const approxUsd = useCallback(() => {
     if (!selectedPool || !amountX || !amountY) return 0;
-    const x = Number(amountX) * (selectedPool.token_x?.price ?? 0);
-    const y = Number(amountY) * (selectedPool.token_y?.price ?? 0);
-    return x + y;
+    return Number(amountX) + Number(amountY);
   }, [selectedPool, amountX, amountY]);
 
   const canDeploy =
@@ -118,13 +116,17 @@ export default function Page() {
       if (simulationMode) {
         // Simulated deploy: no wallet, no real transaction
         const fakeAddress = "Sim" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
-        log("info", `[SIMULATION] Deploying ${usd(approxUsd())} into ${selectedPool.name} (±${rangeBins} bins)`);
+        const priceX = selectedPool.token_x?.price ?? 0;
+        const priceY = selectedPool.token_y?.price ?? 0;
+        const rawX = priceX ? x / priceX : 0;
+        const rawY = priceY ? y / priceY : 0;
+        log("info", `[SIMULATION] Deploying ${usd(x + y)} into ${selectedPool.name} (±${rangeBins} bins)`);
         await new Promise((r) => setTimeout(r, 900));
         setPositionPubkey(fakeAddress);
         setPositionInfo({
           publicKey: fakeAddress,
-          totalXAmount: String(Math.floor(x * 1e9)),
-          totalYAmount: String(Math.floor(y * 1e6)),
+          totalXAmount: String(Math.floor(rawX * 1e9)),
+          totalYAmount: String(Math.floor(rawY * 1e6)),
           lowerBinId: "0",
           upperBinId: "20",
           owner: "simulated",
@@ -142,6 +144,10 @@ export default function Page() {
       const conn = getConnectionFromProvider();
       const dlmm = await getDlmm(conn, selectedPool.address);
       const positionKeypair = Keypair.generate();
+      const priceX = selectedPool.token_x?.price ?? 0;
+      const priceY = selectedPool.token_y?.price ?? 0;
+      const rawX = priceX ? x / priceX : 0;
+      const rawY = priceY ? y / priceY : 0;
       const sig = await createPosition({
         connection: conn,
         dlmm,
@@ -149,8 +155,8 @@ export default function Page() {
         positionKeypair,
         tokenXDecimals: selectedPool.token_x.decimals,
         tokenYDecimals: selectedPool.token_y.decimals,
-        amountX: String(x),
-        amountY: String(y),
+        amountX: String(rawX),
+        amountY: String(rawY),
         rangeBins: Number(rangeBins),
       });
       log("ok", `Position created ${shortSig(sig)}`);
@@ -386,11 +392,11 @@ export default function Page() {
                 <>
                   <div className="sep"></div>
                   <div className="field">
-                    <label>{`${selectedPool.token_x.symbol} amount`}</label>
+                    <label>{`${selectedPool.token_x.symbol} (USDC value)`}</label>
                     <input className="input" value={amountX} onChange={(e) => setAmountX(e.target.value)} />
                   </div>
                   <div className="field">
-                    <label>{`${selectedPool.token_y.symbol} amount`}</label>
+                    <label>{`${selectedPool.token_y.symbol} (USDC value)`}</label>
                     <input className="input" value={amountY} onChange={(e) => setAmountY(e.target.value)} />
                   </div>
                   <div className="field range-row">
