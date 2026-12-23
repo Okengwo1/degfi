@@ -1,6 +1,7 @@
 import BN from "bn.js";
 import { Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import DLMM, { StrategyType, wrapPosition } from "@meteora-ag/dlmm";
+import { getAssociatedTokenAddressSync, createAssociatedTokenAccountIdempotentInstruction, NATIVE_MINT } from "@solana/spl-token";
+import DLMM, { StrategyType, wrapPosition, getPositionLowerUpperBinIdWithLiquidity, chunkBinRange, getBinArrayAccountMetasCoverage, unwrapSOLInstruction, MEMO_PROGRAM_ID } from "@meteora-ag/dlmm";
 import { sendSignedTx, sendTxArray } from "./solana";
 
 export interface PositionView {
@@ -132,5 +133,70 @@ export async function closePosition({
     bps: new BN(10000),
     shouldClaimAndClose: true,
   });
+  return sendTxArray(connection, txs, wallet);
+}
+
+export async function claimFees({
+  connection,
+  dlmm,
+  wallet,
+  positionPubkey,
+}: {
+  connection: Connection;
+  dlmm: DLMM;
+  wallet: { publicKey: PublicKey; signTransaction(tx: Transaction): Promise<Transaction> };
+  positionPubkey: PublicKey;
+}) {
+  const position = await dlmm.getPosition(positionPubkey);
+  const maybeRange = getPositionLowerUpperBinIdWithLiquidity(position.positionData);
+  if (!maybeRange) {
+    return [];
+  }
+  const { lowerBinId, upperBinId } = maybeRange;
+  const chunkedBinRange = chunkBinRange(lowerBinId.toNumber(), upperBinId.toNumber());
+  const txs: Transaction[] = [];
+  for (const { lowerBinId: chunkedLower, upperBinId: chunkedUpper } of chunkedBinRange) {
+    const binArrayAccountsMeta = getBinArrayAccountMetasCoverage(
+      new BN(chunkedLower),
+      new BN(chunkedUpper),
+      dlmm.pubkey,
+      dlmm.program.programId
+    );
+    const { feeOwner } = position.positionData;
+    const walletToReceiveFee = feeOwner.equals(PublicKey.default) ? wallet.publicKey : feeOwner;
+    const preInstructions = [];
+    const userTokenX = getAssociatedTokenAddressSync(dlmm.lbPair.tokenXMint, walletToReceiveFee, true, dlmm.tokenX.owner);
+    const userTokenY = getAssociatedTokenAddressSync(dlmm.lbPair.tokenYMint, walletToReceiveFee, true, dlmm.tokenY.owner);
+    preInstructions.push(
+      createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, userTokenX, walletToReceiveFee, dlmm.lbPair.tokenXMint, dlmm.tokenX.owner),
+      createAssociatedTokenAccountIdempotentInstruction(wallet.publicKey, userTokenY, walletToReceiveFee, dlmm.lbPair.tokenYMint, dlmm.tokenY.owner)
+    );
+    const postInstructions = [];
+    if ([dlmm.tokenX.publicKey.toBase58(), dlmm.tokenY.publicKey.toBase58()].includes(NATIVE_MINT.toBase58())) {
+      const closeWrappedSOLIx = await unwrapSOLInstruction(wallet.publicKey);
+      closeWrappedSOLIx && postInstructions.push(closeWrappedSOLIx);
+    }
+    const claimFeeIx = await dlmm.program.methods.claimFee2(
+      new BN(chunkedLower),
+      new BN(chunkedUpper),
+      { slices: [] }
+    ).accountsPartial({
+      lbPair: dlmm.pubkey,
+      sender: wallet.publicKey,
+      position: positionPubkey,
+      reserveX: dlmm.lbPair.reserveX,
+      reserveY: dlmm.lbPair.reserveY,
+      tokenProgramX: dlmm.tokenX.owner,
+      tokenProgramY: dlmm.tokenY.owner,
+      tokenXMint: dlmm.tokenX.publicKey,
+      tokenYMint: dlmm.tokenY.publicKey,
+      userTokenX,
+      userTokenY,
+      memoProgram: MEMO_PROGRAM_ID,
+    }).remainingAccounts(binArrayAccountsMeta).preInstructions(preInstructions).postInstructions(postInstructions).instruction();
+    const tx = new Transaction({ feePayer: wallet.publicKey });
+    tx.add(...preInstructions, claimFeeIx, ...postInstructions);
+    txs.push(tx);
+  }
   return sendTxArray(connection, txs, wallet);
 }

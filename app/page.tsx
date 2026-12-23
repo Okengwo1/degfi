@@ -8,6 +8,7 @@ import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import DLMM, { StrategyType } from "@meteora-ag/dlmm";
 import {
   createPosition,
+  claimFees,
   fetchPositionInfo,
   getDlmm,
   rebalancePosition,
@@ -301,6 +302,34 @@ export default function Page() {
     }
   }, [selectedPool, positionPubkey, walletSigner, log, simulationMode]);
 
+  const handleClaimFees = useCallback(async () => {
+    if (!positionPubkey) return;
+    setDeploying(true);
+    try {
+      if (simulationMode) {
+        log("ok", "[SIMULATION] Claimed simulated fees — position stays open");
+        setDeploying(false);
+        return;
+      }
+      if (!selectedPool || !walletSigner?.signTransaction) return;
+      const conn = getConnectionFromProvider();
+      const dlmm = await getDlmm(conn, selectedPool.address);
+      await claimFees({
+        connection: conn,
+        dlmm,
+        wallet: walletSigner,
+        positionPubkey: new PublicKey(positionPubkey),
+      });
+      log("ok", "Fees claimed — position stays open");
+      const refreshed = await fetchPositionInfo(conn, dlmm, new PublicKey(positionPubkey));
+      setPositionInfo(refreshed);
+      setDeploying(false);
+    } catch (e) {
+      setDeploying(false);
+      log("error", `Claim fees failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [selectedPool, positionPubkey, walletSigner, log, simulationMode]);
+
   return (
     <div className="wrap">
       <header className="topbar">
@@ -453,13 +482,22 @@ export default function Page() {
               </div>
               <div>
                 {positionPubkey ? (
-                  <button
-                    className="btn danger"
-                    onClick={handleClose}
-                    disabled={deploying}
-                  >
-                    {deploying ? "Closing…" : "Close &amp; claim"}
-                  </button>
+                  <>
+                    <button
+                      className="btn primary"
+                      onClick={handleClaimFees}
+                      disabled={deploying}
+                    >
+                      {deploying ? "Claiming…" : "Claim fees"}
+                    </button>
+                    <button
+                      className="btn danger"
+                      onClick={handleClose}
+                      disabled={deploying}
+                    >
+                      {deploying ? "Closing…" : "Close &amp; claim"}
+                    </button>
+                  </>
                 ) : null}
               </div>
             </div>
