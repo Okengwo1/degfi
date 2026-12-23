@@ -1,0 +1,517 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
+import { BN } from "bn.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
+import {
+  createPosition,
+  fetchPositionInfo,
+  getDlmm,
+  rebalancePosition,
+  closePosition,
+} from "@/lib/dlmm";
+import { sendSignedTx } from "@/lib/solana";
+import { MeteoraApi } from "@/lib/meteora";
+import { baseToUi, formatApr, pct, shortAddr, usd } from "@/lib/format";
+import { shortSig } from "@/lib/solana";
+import type { MeteoraPool } from "@/lib/meteora";
+import type { SolanaWallet } from "@/lib/solana";
+
+type LogKind = "ok" | "warn" | "error" | "info";
+
+interface LogEntry {
+  time: string;
+  text: string;
+  kind: LogKind;
+}
+
+type PositionView = Awaited<ReturnType<typeof fetchPositionInfo>>;
+
+export default function Page() {
+  const { connection } = useConnection();
+  const { publicKey, connected, wallet, connect, disconnect } = useWallet();
+  const { visible, setVisible } = useWalletModal();
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [pools, setPools] = useState<MeteoraPool[]>([]);
+  const [selectedPool, setSelectedPool] = useState<MeteoraPool | null>(null);
+  const [amountX, setAmountX] = useState("");
+  const [amountY, setAmountY] = useState("");
+  const [rangeBins, setRangeBins] = useState(10);
+  const [thresholdBins, setThresholdBins] = useState(5);
+  const [maxUsd, setMaxUsd] = useState("5000");
+
+  const [positionPubkey, setPositionPubkey] = useState<string | null>(null);
+  const [positionInfo, setPositionInfo] = useState<PositionView | null>(null);
+  const [deploying, setDeploying] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const busyRef = useRef(false);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const log = useCallback((kind: LogKind, text: string) => {
+    const entry: LogEntry = { time: new Date().toLocaleTimeString(), text, kind };
+    setLogs((prev) => [entry, ...prev].slice(0, 200));
+  }, []);
+
+  const clearLogs = useCallback(() => setLogs([]), []);
+
+  const walletSigner = wallet as unknown as SolanaWallet;
+
+  const searchPools = useCallback(async () => {
+    if (!searchQuery.trim()) { setPools([]); return; }
+    try {
+      const results = await MeteoraApi.searchPools(searchQuery, 12);
+      setPools(results);
+    } catch (e) {
+      log("error", `Pool search failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [searchQuery, log]);
+
+  useEffect(() => {
+    const timer = setTimeout(searchPools, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery, searchPools]);
+
+  const selectPool = useCallback((pool: MeteoraPool) => {
+    setSelectedPool(pool);
+    setAmountX("");
+    setAmountY("");
+  }, []);
+
+  const approxUsd = useCallback(() => {
+    if (!selectedPool || !amountX || !amountY) return 0;
+    const x = Number(amountX) * (selectedPool.token_x?.price ?? 0);
+    const y = Number(amountY) * (selectedPool.token_y?.price ?? 0);
+    return x + y;
+  }, [selectedPool, amountX, amountY]);
+
+  const canDeploy =
+    connected &&
+    !!publicKey &&
+    !!selectedPool &&
+    Number(amountX) > 0 &&
+    Number(amountY) > 0 &&
+    Number(rangeBins) > 0 &&
+    approxUsd() > 0;
+
+  const handleConnect = useCallback(() => {
+    setVisible(true);
+  }, [setVisible]);
+
+  const handleDeploy = useCallback(async () => {
+    if (!selectedPool || !publicKey || !walletSigner?.signTransaction) return;
+    const x = Number(amountX);
+    const y = Number(amountY);
+    if (!x || !y) return;
+    const cap = Number(maxUsd);
+    if (cap > 0 && approxUsd() > cap) {
+      log("warn", `Position value ${usd(approxUsd())} exceeds cap ${usd(cap)}`);
+      return;
+    }
+    setDeploying(true);
+    try {
+      const conn = getConnectionFromProvider();
+      const dlmm = await getDlmm(conn, selectedPool.address);
+      const positionKeypair = Keypair.generate();
+      const sig = await createPosition({
+        connection: conn,
+        dlmm,
+        wallet: walletSigner,
+        positionKeypair,
+        tokenXDecimals: selectedPool.token_x.decimals,
+        tokenYDecimals: selectedPool.token_y.decimals,
+        amountX: String(x),
+        amountY: String(y),
+        rangeBins: Number(rangeBins),
+      });
+      log("ok", `Position created ${shortSig(sig)}`);
+      await loadPosition(conn, dlmm, new PublicKey(selectedPool.address));
+      setPositionPubkey(positionKeypair.publicKey.toBase58());
+      setDeploying(false);
+      log("info", `Position address ${shortAddr(positionKeypair.publicKey.toBase58())}`);
+    } catch (e) {
+      setDeploying(false);
+      log("error", `Deploy failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [
+    selectedPool, publicKey, walletSigner, amountX, amountY, maxUsd, approxUsd,
+    rangeBins, log,
+  ]);
+
+  const getConnectionFromProvider = (): Connection => {
+    if (connection) return connection;
+    return new Connection(process.env.NEXT_PUBLIC_RPC_URL ?? "https://api.mainnet-beta.solana.com", "confirmed");
+  };
+
+  const loadPosition = useCallback(async (conn?: Connection, dlmm?: DLMM, poolAddress?: PublicKey) => {
+    if (!positionPubkey) return;
+    const c = conn ?? getConnectionFromProvider();
+    const d = dlmm ?? (await getDlmm(c, selectedPool?.address ?? ""));
+    try {
+      const info = await fetchPositionInfo(c, d, new PublicKey(positionPubkey));
+      setPositionInfo(info);
+    } catch (e) {
+      log("warn", `Position load failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [positionPubkey, selectedPool?.address, log]);
+
+  const tick = useCallback(async () => {
+    if (!selectedPool || !positionPubkey || busyRef.current) return;
+    busyRef.current = true;
+    try {
+      const conn = getConnectionFromProvider();
+      const dlmm = await getDlmm(conn, selectedPool.address);
+      const active = await dlmm.getActiveBin();
+      const info = await fetchPositionInfo(conn, dlmm, new PublicKey(positionPubkey));
+      setPositionInfo(info);
+
+      const lower = info.lowerBinId ? Number(info.lowerBinId) : active.binId;
+      const upper = info.upperBinId ? Number(info.upperBinId) : active.binId;
+      const center = (lower + upper) / 2;
+      const drift = active.binId - center;
+      setPositionInfo((prev) => (prev ? { ...prev, driftBins: drift } : prev));
+
+      if (Math.abs(drift) >= Number(thresholdBins)) {
+        log("warn", `Drift ${drift.toFixed(1)} bins beyond threshold ${thresholdBins} bins — rebalancing`);
+        await rebalancePosition({
+          connection: conn,
+          dlmm,
+          wallet: walletSigner,
+          positionPubkey: new PublicKey(positionPubkey),
+        });
+        log("ok", "Rebalance executed — range recentered on active bin");
+        const refreshed = await fetchPositionInfo(conn, dlmm, new PublicKey(positionPubkey));
+        setPositionInfo(refreshed);
+      } else {
+        log("info", `In range — drift ${drift.toFixed(1)} bins`);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log("error", `Autopilot tick failed: ${msg}`);
+      setRunning(false);
+    } finally {
+      busyRef.current = false;
+    }
+  }, [selectedPool, positionPubkey, thresholdBins, walletSigner, log]);
+
+  useEffect(() => {
+    if (running && selectedPool && positionPubkey) {
+      void tick();
+      intervalRef.current = setInterval(() => void tick(), 10000);
+    } else {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    };
+  }, [running, selectedPool, positionPubkey, tick]);
+
+  const handleToggleAutopilot = useCallback(() => {
+    if (!connected || !publicKey || !positionPubkey) {
+      log("warn", "Connect a wallet and open a position first");
+      return;
+    }
+    setRunning((prev) => !prev);
+  }, [connected, publicKey, positionPubkey, log]);
+
+  const handleClose = useCallback(async () => {
+    if (!selectedPool || !positionPubkey || !walletSigner?.signTransaction) return;
+    setDeploying(true);
+    try {
+      const conn = getConnectionFromProvider();
+      const dlmm = await getDlmm(conn, selectedPool.address);
+      await closePosition({
+        connection: conn,
+        dlmm,
+        wallet: walletSigner,
+        positionPubkey: new PublicKey(positionPubkey),
+      });
+      log("ok", "Position closed — liquidity and fees returned to wallet");
+      setPositionPubkey(null);
+      setPositionInfo(null);
+      setDeploying(false);
+      setRunning(false);
+    } catch (e) {
+      setDeploying(false);
+      log("error", `Close failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [selectedPool, positionPubkey, walletSigner, log]);
+
+  return (
+    <div className="wrap">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">DGX</div>
+          <div>
+            <div>Degfi</div>
+            <small>Autonomous liquidity on Solana</small>
+          </div>
+        </div>
+        <div className="wallet-connect">
+          {connected ? (
+            <>
+              <span className="muted">{publicKey ? shortAddr(publicKey.toBase58()) : "-"}</span>
+              <button className="btn ghost" onClick={() => disconnect()}>Disconnect</button>
+            </>
+          ) : (
+            <button className="btn primary" onClick={handleConnect}>Connect wallet</button>
+          )}
+        </div>
+      </header>
+
+      <main className="main">
+        <section className="hero">
+          <div>
+            <h1>Autonomous liquidity on Solana</h1>
+            <p>Deposit a token pair into a Meteora DLMM pool. The autopilot monitors drift and recenters your range on-chain, compounding fees back into position.</p>
+          </div>
+          <div className="pill"><span className="dot"></span> Solana mainnet</div>
+        </section>
+
+        <div className="grid">
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Deploy position</h2>
+                <p>Wallet owns the position; keys never leave your wallet.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <div className="field">
+                <label>Pool</label>
+                <div className="field-row">
+                  <input
+                    className="input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search pools (e.g. SOL-USDC)"
+                  />
+                  <button className="btn ghost" onClick={searchPools} disabled={!searchQuery.trim()}>
+                    Search
+                  </button>
+                </div>
+              </div>
+              {pools.length > 0 && (
+                <div className="pool-grid">
+                  {pools.map((pool) => (
+                    <button
+                      key={pool.address}
+                      className={`pool-item ${selectedPool?.address === pool.address ? "active" : ""}`}
+                      onClick={() => selectPool(pool)}
+                    >
+                      <div>
+                        <div className="sym">{pool.name}</div>
+                        <div className="meta">{shortAddr(pool.address)} &middot; bin step {pool.pool_config.bin_step}</div>
+                      </div>
+                      <div className="right">
+                        <div className="apr">{formatApr(pool.apr)}</div>
+                        <div className="meta">{usd(pool.current_price)}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {selectedPool && (
+                <>
+                  <div className="sep"></div>
+                  <div className="field">
+                    <label>{`${selectedPool.token_x.symbol} amount`}</label>
+                    <input className="input" value={amountX} onChange={(e) => setAmountX(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label>{`${selectedPool.token_y.symbol} amount`}</label>
+                    <input className="input" value={amountY} onChange={(e) => setAmountY(e.target.value)} />
+                  </div>
+                  <div className="field range-row">
+                    <div>
+                      <label>Range (±bins)</label>
+                      <input
+                        className="input-sm"
+                        type="number"
+                        min="1"
+                        max="30"
+                        value={rangeBins}
+                        onChange={(e) => setRangeBins(Math.max(1, Math.min(30, Number(e.target.value || 1))))}
+                      />
+                    </div>
+                    <div>
+                      <label>Drift threshold (bins)</label>
+                      <input
+                        className="input-sm"
+                        type="number"
+                        min="1"
+                        max="30"
+                        value={thresholdBins}
+                        onChange={(e) => setThresholdBins(Math.max(1, Math.min(30, Number(e.target.value || 1))))}
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label>Max position size (USD)</label>
+                    <input className="input" value={maxUsd} onChange={(e) => setMaxUsd(e.target.value)} />
+                  </div>
+                  <div className="notice info">
+                    Approx. value: {usd(approxUsd())} &middot; {selectedPool.token_x.symbol} must be wrapped SOL (WSOL) for this pool.
+                  </div>
+                  <div className="btn-row">
+                    <button
+                      className="btn primary"
+                      onClick={handleDeploy}
+                      disabled={!canDeploy || deploying}
+                    >
+                      {deploying ? "Deploying…" : `Start autopilot`}
+                    </button>
+                    <button className="btn ghost" onClick={clearLogs}>Clear log</button>
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <div>
+                <h2>Position &amp; autopilot</h2>
+                <p>Live on-chain state. Autopilot ticks every 10s.</p>
+              </div>
+              <div>
+                {positionPubkey ? (
+                  <button
+                    className="btn danger"
+                    onClick={handleClose}
+                    disabled={deploying}
+                  >
+                    {deploying ? "Closing…" : "Close &amp; claim"}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="panel-body">
+              {!positionPubkey ? (
+                <div className="empty">
+                  <strong>No position open</strong>
+                  Connect a wallet, pick a pool, enter amounts, and start the autopilot.
+                </div>
+              ) : (
+                <>
+                  <div className="stats">
+                    <div className="stat">
+                      <span>Value</span>
+                      <strong>
+                        {positionInfo
+                          ? usd(
+                              (Number(baseToUi(positionInfo.totalXAmount, selectedPool?.token_x.decimals ?? 0)) *
+                                (selectedPool?.token_x.price ?? 0)) +
+                              (Number(baseToUi(positionInfo.totalYAmount, selectedPool?.token_y.decimals ?? 0)) *
+                                (selectedPool?.token_y.price ?? 0)),
+                            )
+                          : "$0"}
+                      </strong>
+                    </div>
+                    <div className="stat">
+                      <span>Range</span>
+                      <strong>
+                        {positionInfo?.lowerBinId && positionInfo?.upperBinId
+                          ? `${positionInfo.lowerBinId} &ndash; ${positionInfo.upperBinId}`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="stat">
+                      <span>Drift</span>
+                      <strong className={
+                        positionInfo?.driftBins != null && Math.abs(positionInfo.driftBins) >= Number(thresholdBins)
+                          ? "red"
+                          : "green"
+                      }>
+                        {positionInfo?.driftBins != null ? `${positionInfo.driftBins.toFixed(1)} bins` : "—"}
+                      </strong>
+                    </div>
+                    <div className="stat">
+                      <span>Status</span>
+                      <strong className={running ? "green" : "amber"}>
+                        {running ? "Autopilot on" : "Autopilot off"}
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="position-metrics">
+                    <div className="metric">
+                      <span>{selectedPool?.token_x.symbol}</span>
+                      <strong>{positionInfo ? baseToUi(positionInfo.totalXAmount, selectedPool?.token_x.decimals ?? 0) : "0"}</strong>
+                    </div>
+                    <div className="metric">
+                      <span>{selectedPool?.token_y.symbol}</span>
+                      <strong>{positionInfo ? baseToUi(positionInfo.totalYAmount, selectedPool?.token_y.decimals ?? 0) : "0"}</strong>
+                    </div>
+                    <div className="metric">
+                      <span>Fees X</span>
+                      <strong>{positionInfo?.feeX ? baseToUi(positionInfo.feeX, selectedPool?.token_x.decimals ?? 0) : "0"}</strong>
+                    </div>
+                    <div className="metric">
+                      <span>Fees Y</span>
+                      <strong>{positionInfo?.feeY ? baseToUi(positionInfo.feeY, selectedPool?.token_y.decimals ?? 0) : "0"}</strong>
+                    </div>
+                  </div>
+                  <div className="position-foot">
+                    <span>{shortAddr(positionPubkey)}</span>
+                    <button
+                      className="btn ghost"
+                      onClick={() => {
+                        loadPosition();
+                        log("info", "Position refreshed");
+                      }}
+                    >
+                      Refresh
+                    </button>
+                  </div>
+                  <div className="btn-row" style={{ marginTop: 10 }}>
+                    <button
+                      className={`btn ${running ? "primary" : "ghost"}`}
+                      onClick={handleToggleAutopilot}
+                      disabled={deploying}
+                    >
+                      {running ? "Stop autopilot" : "Start autopilot"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <section className="panel wide">
+          <div className="panel-head">
+            <div>
+              <h2>Activity</h2>
+              <p>Deploy, rebalance, and claim events.</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            <div className="log">
+              {logs.length === 0 ? (
+                <div className="muted">No activity yet</div>
+              ) : (
+                logs.map((entry, i) => (
+                  <div key={i} className={`log-item ${entry.kind}`}>
+                    <span className="log-time mono">{entry.time}</span>
+                    {entry.text}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+
+        <div className="notice danger">
+          This is a prototype integration with real Solana mainnet programs. Depositing funds involves smart-contract,
+          range, execution, and market risk. Test with small amounts and review transactions in your wallet before signing.
+        </div>
+      </main>
+    </div>
+  );
+}
