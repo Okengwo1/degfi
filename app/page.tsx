@@ -43,6 +43,7 @@ export default function Page() {
   const [rangeBins, setRangeBins] = useState(10);
   const [thresholdBins, setThresholdBins] = useState(5);
   const [maxUsd, setMaxUsd] = useState("5000");
+  const [simulationMode, setSimulationMode] = useState(false);
 
   const [positionPubkey, setPositionPubkey] = useState<string | null>(null);
   const [positionInfo, setPositionInfo] = useState<PositionView | null>(null);
@@ -91,8 +92,7 @@ export default function Page() {
   }, [selectedPool, amountX, amountY]);
 
   const canDeploy =
-    connected &&
-    !!publicKey &&
+    (!!simulationMode || (connected && !!publicKey)) &&
     !!selectedPool &&
     Number(amountX) > 0 &&
     Number(amountY) > 0 &&
@@ -104,7 +104,7 @@ export default function Page() {
   }, [setVisible]);
 
   const handleDeploy = useCallback(async () => {
-    if (!selectedPool || !publicKey || !walletSigner?.signTransaction) return;
+    if (!selectedPool) return;
     const x = Number(amountX);
     const y = Number(amountY);
     if (!x || !y) return;
@@ -115,6 +115,30 @@ export default function Page() {
     }
     setDeploying(true);
     try {
+      if (simulationMode) {
+        // Simulated deploy: no wallet, no real transaction
+        const fakeAddress = "Sim" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+        log("info", `[SIMULATION] Deploying ${usd(approxUsd())} into ${selectedPool.name} (±${rangeBins} bins)`);
+        await new Promise((r) => setTimeout(r, 900));
+        setPositionPubkey(fakeAddress);
+        setPositionInfo({
+          publicKey: fakeAddress,
+          totalXAmount: String(Math.floor(x * 1e9)),
+          totalYAmount: String(Math.floor(y * 1e6)),
+          lowerBinId: "0",
+          upperBinId: "20",
+          owner: "simulated",
+          driftBins: 0,
+        } as PositionView);
+        log("ok", `[SIMULATION] Position opened — mock address ${shortAddr(fakeAddress)}`);
+        setDeploying(false);
+        return;
+      }
+      if (!publicKey || !walletSigner?.signTransaction) {
+        log("warn", "Connect a wallet first");
+        setDeploying(false);
+        return;
+      }
       const conn = getConnectionFromProvider();
       const dlmm = await getDlmm(conn, selectedPool.address);
       const positionKeypair = Keypair.generate();
@@ -140,7 +164,7 @@ export default function Page() {
     }
   }, [
     selectedPool, publicKey, walletSigner, amountX, amountY, maxUsd, approxUsd,
-    rangeBins, log,
+    rangeBins, log, simulationMode,
   ]);
 
   const getConnectionFromProvider = (): Connection => {
@@ -164,6 +188,20 @@ export default function Page() {
     if (!selectedPool || !positionPubkey || busyRef.current) return;
     busyRef.current = true;
     try {
+      if (simulationMode) {
+        // Simulated tick: random drift, auto-rebalance when beyond threshold
+        const drift = (Math.random() * 12 - 6).toFixed(1);
+        setPositionInfo((prev) => (prev ? { ...prev, driftBins: Number(drift) } : prev));
+        log("info", `[SIMULATION] Drift ${drift} bins`);
+        if (Math.abs(Number(drift)) >= Number(thresholdBins)) {
+          log("warn", `[SIMULATION] Drift beyond threshold ${thresholdBins} bins — rebalancing`);
+          await new Promise((r) => setTimeout(r, 700));
+          setPositionInfo((prev) => (prev ? { ...prev, driftBins: 0 } : prev));
+          log("ok", "[SIMULATION] Rebalance executed — range recentered");
+        }
+        busyRef.current = false;
+        return;
+      }
       const conn = getConnectionFromProvider();
       const dlmm = await getDlmm(conn, selectedPool.address);
       const active = await dlmm.getActiveBin();
@@ -197,7 +235,7 @@ export default function Page() {
     } finally {
       busyRef.current = false;
     }
-  }, [selectedPool, positionPubkey, thresholdBins, walletSigner, log]);
+  }, [selectedPool, positionPubkey, thresholdBins, walletSigner, log, simulationMode]);
 
   useEffect(() => {
     if (running && selectedPool && positionPubkey) {
@@ -214,17 +252,30 @@ export default function Page() {
   }, [running, selectedPool, positionPubkey, tick]);
 
   const handleToggleAutopilot = useCallback(() => {
-    if (!connected || !publicKey || !positionPubkey) {
+    if (!simulationMode && (!connected || !publicKey || !positionPubkey)) {
       log("warn", "Connect a wallet and open a position first");
       return;
     }
+    if (simulationMode && !positionPubkey) {
+      log("warn", "Open a position first");
+      return;
+    }
     setRunning((prev) => !prev);
-  }, [connected, publicKey, positionPubkey, log]);
+  }, [connected, publicKey, positionPubkey, log, simulationMode]);
 
   const handleClose = useCallback(async () => {
-    if (!selectedPool || !positionPubkey || !walletSigner?.signTransaction) return;
+    if (!positionPubkey) return;
     setDeploying(true);
     try {
+      if (simulationMode) {
+        log("ok", "[SIMULATION] Position closed — simulated liquidity and fees returned");
+        setPositionPubkey(null);
+        setPositionInfo(null);
+        setDeploying(false);
+        setRunning(false);
+        return;
+      }
+      if (!selectedPool || !walletSigner?.signTransaction) return;
       const conn = getConnectionFromProvider();
       const dlmm = await getDlmm(conn, selectedPool.address);
       await closePosition({
@@ -242,7 +293,7 @@ export default function Page() {
       setDeploying(false);
       log("error", `Close failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [selectedPool, positionPubkey, walletSigner, log]);
+  }, [selectedPool, positionPubkey, walletSigner, log, simulationMode]);
 
   return (
     <div className="wrap">
@@ -255,6 +306,12 @@ export default function Page() {
           </div>
         </div>
         <div className="wallet-connect">
+          <button
+            className={`btn ghost ${simulationMode ? "primary" : ""}`}
+            onClick={() => setSimulationMode((prev) => !prev)}
+          >
+            {simulationMode ? "Exit simulation" : "Simulation mode"}
+          </button>
           {connected ? (
             <>
               <span className="muted">{publicKey ? shortAddr(publicKey.toBase58()) : "-"}</span>
@@ -274,6 +331,13 @@ export default function Page() {
           </div>
           <div className="pill"><span className="dot"></span> Solana mainnet</div>
         </section>
+
+        {simulationMode && (
+          <div className="notice warn" style={{ marginBottom: 16 }}>
+            🧪 <strong>Simulation mode</strong> — no wallet, no real transactions, no real capital at risk. All
+            positions, drifts, and rebalances are mocked for testing. Switch to real mode to deploy on-chain.
+          </div>
+        )}
 
         <div className="grid">
           <section className="panel">
