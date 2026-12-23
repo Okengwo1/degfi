@@ -441,6 +441,12 @@ textarea:focus {
   border-color: var(--line);
 }
 
+.btn.sim-active {
+  background: rgba(90, 169, 255, 0.15);
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
 .btn.danger {
   background: rgba(255, 107, 129, 0.1);
   border-color: rgba(255, 107, 129, 0.3);

@@ -307,7 +307,7 @@ export default function Page() {
         </div>
         <div className="wallet-connect">
           <button
-            className={`btn ghost ${simulationMode ? "primary" : ""}`}
+            className={`btn ghost ${simulationMode ? "sim-active" : ""}`}
             onClick={() => setSimulationMode((prev) => !prev)}
           >
             {simulationMode ? "Exit simulation" : "Simulation mode"}
