@@ -65,7 +65,7 @@ export default function Page() {
     if (!searchQuery.trim()) { setPools([]); return; }
     try {
       const results = await MeteoraApi.searchPools(searchQuery, 12);
-      setPools(results);
+      setPools(results.data ?? []);
     } catch (e) {
       log("error", `Pool search failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -311,7 +311,7 @@ export default function Page() {
                       </div>
                       <div className="right">
                         <div className="apr">{formatApr(pool.apr)}</div>
-                        <div className="meta">{usd(pool.current_price)}</div>
+                        <div className="meta">{usd(pool.current_price)} &middot; fees 24h {usd(pool.fees?.["24h"] ?? 0)}</div>
                       </div>
                     </button>
                   ))}

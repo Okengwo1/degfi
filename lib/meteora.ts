@@ -34,6 +34,14 @@ export interface MeteoraPool {
   fees: Record<string, number>;
 }
 
+export interface PoolsResponse {
+  total: number;
+  pages: number;
+  current_page: number;
+  page_size: number;
+  data: MeteoraPool[];
+}
+
 export interface MeteoraPortfolio {
   pools: any[];
   totalCount: number;
@@ -46,7 +54,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const MeteoraApi = {
-  searchPools: (query: string, pageSize = 16): Promise<MeteoraPool[]> =>
+  searchPools: (query: string, pageSize = 16): Promise<PoolsResponse> =>
     request(`/pools?query=${encodeURIComponent(query)}&page_size=${pageSize}&sort_by=tvl:desc`),
 
   getPool: (address: string): Promise<MeteoraPool> => request(`/pools/${encodeURIComponent(address)}`),
