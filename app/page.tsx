@@ -91,6 +91,10 @@ export default function Page() {
   const [thresholdBins, setThresholdBins] = useState(5);
   const [maxUsd, setMaxUsd] = useState("5000");
   const [simulationMode, setSimulationMode] = useState(false);
+  const [copyTarget, setCopyTarget] = useState<string | null>(null);
+  const [copyAmountUsd, setCopyAmountUsd] = useState("1000");
+  const [isCopying, setIsCopying] = useState(false);
+  const [copySettingsOpen, setCopySettingsOpen] = useState(false);
 
   const [positionPubkey, setPositionPubkey] = useState<string | null>(null);
   const [positionInfo, setPositionInfo] = useState<PositionView | null>(null);
@@ -111,6 +115,13 @@ export default function Page() {
     navigator.clipboard.writeText(address).then(() => {
       log("info", `Copied ${shortAddr(address)} to clipboard`);
     });
+  }, [log]);
+
+  const startCopyTrading = useCallback((earner: TopEarner) => {
+    setCopyTarget(earner.address);
+    setCopyAmountUsd(String(earner.fees));
+    setCopySettingsOpen(true);
+    log("info", `Open copy settings for ${earner.label} (${shortAddr(earner.address)})`);
   }, [log]);
 
   const walletSigner = wallet as unknown as SolanaWallet;
@@ -252,6 +263,29 @@ export default function Page() {
         const drift = (Math.random() * 12 - 6).toFixed(1);
         setPositionInfo((prev) => (prev ? { ...prev, driftBins: Number(drift) } : prev));
         log("info", `[SIMULATION] Drift ${drift} bins`);
+
+        // Mirror trading: reflect copied wallet activity into user position
+        if (isCopying && positionPubkey && copyTarget) {
+          const copyAmt = Number(copyAmountUsd) || 0;
+          const feeEarned = (copyAmt * 0.002) * (Math.random() * 2);
+          setPositionInfo((prev) => {
+            if (!prev) return prev;
+            const currentFeeY = Number(prev.feeY ?? 0);
+            return { ...prev, feeY: String(currentFeeY + feeEarned) };
+          });
+          log("info", `[COPY] ${shortAddr(copyTarget)} earned fees — mirrored +${usd(feeEarned)} to your position`);
+
+          // Simulate copied wallet closing position -> mirror close
+          if (Math.random() < 0.02) {
+            log("warn", `[COPY] ${shortAddr(copyTarget)} closed position — mirroring close into your position`);
+            setPositionPubkey(null);
+            setPositionInfo(null);
+            setIsCopying(false);
+            setRunning(false);
+            log("ok", "[COPY] Your mirrored position was closed (copied wallet closed).");
+          }
+        }
+
         if (Math.abs(Number(drift)) >= Number(thresholdBins)) {
           log("warn", `[SIMULATION] Drift beyond threshold ${thresholdBins} bins — rebalancing`);
           await new Promise((r) => setTimeout(r, 700));
@@ -294,7 +328,7 @@ export default function Page() {
     } finally {
       busyRef.current = false;
     }
-  }, [selectedPool, positionPubkey, thresholdBins, walletSigner, log, simulationMode]);
+  }, [selectedPool, positionPubkey, thresholdBins, walletSigner, log, simulationMode, isCopying, copyTarget, copyAmountUsd]);
 
   useEffect(() => {
     if (running && selectedPool && positionPubkey) {
@@ -533,6 +567,26 @@ export default function Page() {
                 <p>Live on-chain state. Autopilot ticks every 10s.</p>
               </div>
               <div>
+                {isCopying && copyTarget ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <span className="muted tiny">Mirroring</span>
+                    <span className="tiny blue">{shortAddr(copyTarget)}</span>
+                    <button
+                      className="btn danger"
+                      onClick={() => {
+                        setIsCopying(false);
+                        setCopyTarget(null);
+                        setPositionPubkey(null);
+                        setPositionInfo(null);
+                        setRunning(false);
+                        log("info", "Copy trading stopped");
+                      }}
+                      style={{ marginLeft: "auto" }}
+                    >
+                      Stop copying
+                    </button>
+                  </div>
+                ) : null}
                 {positionPubkey ? (
                   <>
                     <button
@@ -662,7 +716,7 @@ export default function Page() {
                 <button
                   key={earner.address}
                   className="pool-item"
-                  onClick={() => copyAddress(earner.address)}
+                  onClick={() => startCopyTrading(earner)}
                 >
                   <div>
                     <div className="sym">{earner.label}</div>
@@ -670,13 +724,80 @@ export default function Page() {
                   </div>
                   <div className="right">
                     <div className="apr green">{usd(earner.fees)}</div>
-                    <div className="meta tiny">Copy address</div>
+                    <div className="meta tiny">Copy trades</div>
                   </div>
                 </button>
               ))}
             </div>
           </div>
         </section>
+
+        {copySettingsOpen && (
+          <section className="panel wide">
+            <div className="panel-head">
+              <div>
+                <h2>Copy trading settings</h2>
+                <p>Mirror a top earner&apos;s position and fees into your own wallet.</p>
+              </div>
+              <button
+                className="btn ghost"
+                onClick={() => setCopySettingsOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <div className="panel-body">
+              <div className="notice info">
+                {copyTarget ? `Mirroring ${shortAddr(copyTarget)}` : "No target selected"}
+              </div>
+              <div className="field">
+                <label>Target wallet</label>
+                <input className="input" value={copyTarget ?? ""} readOnly />
+              </div>
+              <div className="field">
+                <label>Amount to copy (USDC)</label>
+                <input
+                  className="input"
+                  value={copyAmountUsd}
+                  onChange={(e) => setCopyAmountUsd(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>Copy ratio</label>
+                <div className="meta tiny">
+                  Your position will be sized at {Number(copyAmountUsd) > 0 ? usd(Number(copyAmountUsd)) : "$0"} of the copied wallet&apos;s exposure.
+                </div>
+              </div>
+              <div className="btn-row">
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    setIsCopying(true);
+                    setCopySettingsOpen(false);
+                    const fakeAddress = "Copy" + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12);
+                    setPositionPubkey(fakeAddress);
+                    setPositionInfo({
+                      publicKey: fakeAddress,
+                      totalXAmount: String(Math.floor((Number(copyAmountUsd) / 2) * 1e9)),
+                      totalYAmount: String(Math.floor((Number(copyAmountUsd) / 2) * 1e6)),
+                      lowerBinId: "0",
+                      upperBinId: "20",
+                      owner: publicKey?.toBase58() ?? "",
+                      driftBins: 0,
+                    } as PositionView);
+                    log("ok", `Copy trading started — mirroring ${shortAddr(copyTarget ?? "")} with ${usd(Number(copyAmountUsd))}`);
+                  }}
+                  disabled={!copyTarget || deploying || isCopying}
+                >
+                  {deploying ? "Deploying…" : "Start copy trading"}
+                </button>
+                <button className="btn ghost" onClick={() => setCopySettingsOpen(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
 
         <section className="panel wide">
           <div className="panel-head">
