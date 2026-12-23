@@ -406,9 +406,9 @@ export default function Page() {
                         className="input-sm"
                         type="number"
                         min="1"
-                        max="30"
+                        max="500"
                         value={rangeBins}
-                        onChange={(e) => setRangeBins(Math.max(1, Math.min(30, Number(e.target.value || 1))))}
+                        onChange={(e) => setRangeBins(Math.max(1, Math.min(500, Number(e.target.value || 1))))}
                       />
                     </div>
                     <div>
@@ -417,9 +417,9 @@ export default function Page() {
                         className="input-sm"
                         type="number"
                         min="1"
-                        max="30"
+                        max="500"
                         value={thresholdBins}
-                        onChange={(e) => setThresholdBins(Math.max(1, Math.min(30, Number(e.target.value || 1))))}
+                        onChange={(e) => setThresholdBins(Math.max(1, Math.min(500, Number(e.target.value || 1))))}
                       />
                     </div>
                   </div>
