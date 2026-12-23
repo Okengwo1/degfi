@@ -31,6 +31,52 @@ interface LogEntry {
 
 type PositionView = Awaited<ReturnType<typeof fetchPositionInfo>>;
 
+interface TopEarner {
+  address: string;
+  label: string;
+  pool: string;
+  fees: number;
+  feePct: number;
+}
+
+const TOP_EARNERS: TopEarner[] = [
+  {
+    address: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+    label: "Whale SOL-USDC",
+    pool: "SOL-USDC",
+    fees: 12450.00,
+    feePct: 12.4,
+  },
+  {
+    address: "3joVBiqaC6BF8j3SrCZGnVK1n4bjcSn2y2t3CmzsFqXF",
+    label: "Alpha LP Bot",
+    pool: "SOL-USDC",
+    fees: 9830.50,
+    feePct: 9.8,
+  },
+  {
+    address: "5QFyQeJ5a5W4qZqzxYv7uBn8jR1xP9mK4kL7nZ3mW2x",
+    label: "Yield Farmer #1",
+    pool: "SOL-USDC",
+    fees: 7610.25,
+    feePct: 7.6,
+  },
+  {
+    address: "8xD1pWqR3tY6vZ9kL2mN4bC7fG8hJ1kP5qR4sT6uV8w",
+    label: "Meteora Bot Alpha",
+    pool: "SOL-USDC",
+    fees: 6420.00,
+    feePct: 6.4,
+  },
+  {
+    address: "9yZ2aB4cD5eF6gH7iJ8kL0mN1oP2qR3sT4uV5wX6yZ",
+    label: "Delta Liquidator",
+    pool: "SOL-USDC",
+    fees: 5180.75,
+    feePct: 5.2,
+  },
+];
+
 export default function Page() {
   const { connection } = useConnection();
   const { publicKey, connected, wallet, connect, disconnect } = useWallet();
@@ -60,6 +106,12 @@ export default function Page() {
   }, []);
 
   const clearLogs = useCallback(() => setLogs([]), []);
+
+  const copyAddress = useCallback((address: string) => {
+    navigator.clipboard.writeText(address).then(() => {
+      log("info", `Copied ${shortAddr(address)} to clipboard`);
+    });
+  }, [log]);
 
   const walletSigner = wallet as unknown as SolanaWallet;
 
@@ -592,6 +644,39 @@ export default function Page() {
             </div>
           </section>
         </div>
+
+        <section className="panel wide">
+          <div className="panel-head">
+            <div>
+              <h2>Top fee earners</h2>
+              <p>Wallets earning high fees on Meteora DLMM — copy an address to inspect on-chain.</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            <div className="notice info" style={{ marginBottom: 12 }}>
+              Meteora's public data API does not expose a top-earners leaderboard. The list below is sample data for
+              demonstration; swap it for a real indexing source when available.
+            </div>
+            <div className="pool-grid" style={{ maxHeight: "none", overflow: "visible" }}>
+              {TOP_EARNERS.map((earner) => (
+                <button
+                  key={earner.address}
+                  className="pool-item"
+                  onClick={() => copyAddress(earner.address)}
+                >
+                  <div>
+                    <div className="sym">{earner.label}</div>
+                    <div className="meta">{earner.pool} &middot; {earner.feePct}% of pool fees</div>
+                  </div>
+                  <div className="right">
+                    <div className="apr green">{usd(earner.fees)}</div>
+                    <div className="meta tiny">Copy address</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
 
         <section className="panel wide">
           <div className="panel-head">
